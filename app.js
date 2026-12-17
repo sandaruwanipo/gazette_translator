@@ -18,7 +18,8 @@ const file=$('file');
 const LOCAL_DEFAULT='http://127.0.0.1:54879';
 const localMode=location.protocol==='http:'&&['127.0.0.1','localhost'].includes(location.hostname);
 const helperBase=localMode?location.origin:LOCAL_DEFAULT;
-const version='1.1';
+const version='1.1.1';
+let recoveredFile=null;
 function loadMessage(text,kind='info'){
  const el=$('loadStatus');el.textContent=text;el.hidden=!text;el.className='load-status '+kind;
 }
@@ -33,7 +34,7 @@ async function checkConverter(){
   const response=await fetch(helperBase+'/api/health',{cache:'no-store',signal:controller.signal});
   if(!response.ok)throw Error('Local converter unavailable');
   const health=await response.json();
-  if(health.service!=='nipo-gazette-converter'||health.version!==version)throw Error('The local helper is missing or not V1.1.');
+  if(health.service!=='nipo-gazette-converter'||health.version!==version){converterState('Update local helper','bad','Close the old launcher, extract the V1.1.1 ZIP and run its Start_NIPO_Gazette.bat.');throw Error('The local helper is missing or is not V1.1.1. Close the old helper and run the updated launcher.');}
   if(!health.ready){converterState('Converter engine missing','bad','Install Microsoft Word on Windows or LibreOffice, then restart the helper.');throw Error('No local Word conversion engine detected.');}
   converterState('Local converter connected','good','Legacy .doc files will be converted automatically on this computer.');
   return health;
@@ -42,9 +43,9 @@ async function checkConverter(){
   throw e;
  }finally{clearTimeout(timer)}
 }
-async function convertLegacy(f,sourceBytes){
+async function convertLegacy(f,sourceBytes,kind='legacy'){
  await checkConverter();
- loadMessage('Converting '+f.name+' locally to .docx. Please wait; the original file is not changed.');
+ loadMessage((kind==='zip'?'Normalizing the Word ZIP package for ':'Converting locally to .docx: ')+f.name+'. Please wait; the original file is not changed.');
  let response;
  const conversionController=new AbortController(),timer=setTimeout(()=>conversionController.abort(),320000);
  try{
@@ -54,7 +55,9 @@ async function convertLegacy(f,sourceBytes){
   if(!mime.includes('application/vnd.openxmlformats-officedocument.wordprocessingml.document'))throw Error('The converter did not return a Word document.');
   const engine=response.headers.get('X-NIPO-Engine')||'local engine';
   const media=response.headers.get('X-NIPO-Media');
-  return {bytes:await response.arrayBuffer(),engine,media};
+  const bytes=await response.arrayBuffer();
+  if(Zip.detect(bytes)!=='zip')throw Error('The converter response is not a ZIP container ('+bytes.byteLength+' bytes).');
+  return {bytes,engine,media};
  }catch(e){if(e.name==='AbortError')throw Error('Local conversion timed out. Check whether Word is displaying a dialog, then retry.');throw e}
  finally{clearTimeout(timer)}
 }
@@ -109,10 +112,10 @@ function init(entries,name,sourceInfo=null){
  ?state.name+'|legacy|'+sourceInfo.digest+'|'+hash(JSON.stringify(state.records.map(r=>[r.number,r.date,r.classNo,r.units.map(u=>[u.label,u.text])])))
  :state.name+'|'+state.records.map(r=>r.number).join(',')+'|'+state.units.length+'|'+hash(Zip.decode(xml))+'|'+hash([...entries].filter(([k])=>k.startsWith('word/media/')).map(([k,v])=>k+':'+Array.from(v).reduce((h,x)=>Math.imul(h^x,16777619)>>>0,2166136261)).join(';'));
  // Reuse draft translations of exactly repeated text during import, never on fuzzy matching.
- $('filename').textContent=name;$('docmeta').textContent=actual+' trademark notices · '+state.units.length+' editable translation fields'+(sourceInfo?' · .doc converted via '+(sourceInfo.engine==='word'?'Microsoft Word':sourceInfo.engine==='libreoffice'?'LibreOffice':sourceInfo.engine):'');
+ $('filename').textContent=name;$('docmeta').textContent=actual+' trademark notices · '+state.units.length+' editable translation fields'+(sourceInfo?' · Processed via '+friendlyEngine(sourceInfo.engine):'');
  $('batchStart').replaceChildren(...state.records.map((r,i)=>{let o=node('option',(i+1)+'. '+r.number);o.value=i;return o}));
  $('batchSize').value='5';$('empty').hidden=true;$('work').hidden=false;$('step1').classList.add('done');$('step1').classList.remove('active');$('step2').classList.add('active');
- $('search').value='';$('answer').value='';$('importBox').hidden=true;resetConfirm();renderAll();report(sourceInfo?'Legacy .doc imported after local conversion. Verify the document layout and all graphics against the original before publication.':'Document imported. Select a batch and prepare the bilingual translation.');
+ $('search').value='';$('answer').value='';$('importBox').hidden=true;resetConfirm();renderAll();report(sourceInfo?'Word document imported after local processing. Verify the document layout and all graphics against the original before publication.':'Document imported. Select a batch and prepare the bilingual translation.');
 }
 function hash(text){let n=2166136261;for(let i=0;i<text.length;i++){n^=text.charCodeAt(i);n=Math.imul(n,16777619)}return(n>>>0).toString(16)}
 function numTokens(t){return (t.match(/[0-9]+(?:[.,/:-][0-9]+)*/g)||[]).sort()}
@@ -160,32 +163,63 @@ function applyResponse(value,allowed=null){let data=typeof value==='string'?clea
  let missing=allowed?[...allowed].filter(x=>!seen.has(x)).length:0;if(!n)throw Error('No valid matching translations found. Check that the JSON came from this document.');
  resetConfirm();renderAll();report('Applied '+n+' translation field(s). Check for warnings and verify the wording manually.'+(missing?' Missing '+missing+' expected ID(s).':'')+(errors.length?' '+errors.join('; '):''),!!errors.length||!!missing);
 }
+function friendlyEngine(engine){return engine==='word'?'Microsoft Word':engine==='libreoffice'?'LibreOffice':engine==='zip-normalizer'?'ZIP normalization':engine}
+function formatLabel(kind){return kind==='ole'?'legacy binary Word (.doc or encrypted Office)':kind==='rtf'?'RTF Word document':kind==='zip'?'Word ZIP container (.docx)':'unknown file format'}
+$('downloadRecovered').onclick=()=>{if(recoveredFile)download(new Blob([recoveredFile.bytes],{type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}),recoveredFile.name)};
 async function loadFile(f){
  if(!f)return;
  if(busy||loading){loadMessage('Wait for the current operation to finish before replacing the document.','error');file.value='';return}
  if(state&&!confirm('Replace the current document and its unsaved translations?')){file.value='';return}
- const legacy=/\.doc$/i.test(f.name);
- if(!legacy&&!/\.docx$/i.test(f.name)){loadMessage('Choose a Microsoft Word .doc or .docx file.','error');file.value='';return}
+ if(!/\.docx?$/i.test(f.name)){loadMessage('Choose a Microsoft Word .doc or .docx file.','error');file.value='';return}
  if(f.size>30*1024*1024){loadMessage('File exceeds the 30 MB limit. Split the file into smaller documents.','error');file.value='';return}
- loading=true;$('pick').disabled=true;$('replace').disabled=true;
- $('work').inert=true;
+ loading=true;$('pick').disabled=true;$('replace').disabled=true;$('work').inert=true;
+ recoveredFile=null;$('recoveryPanel').hidden=true;
  const previous=state,previousCurrent=current,previousBatch=batchIds,previousSignature=restoreSig;
+ let detected='unknown',stage='reading source',sourceLength=f.size,resultLength=0;
  try{
   loadMessage('Reading '+f.name+'…');
-  let bytes=await f.arrayBuffer(),sourceInfo=null;
-  if(legacy){
-   try{
-    const digest=await sourceDigest(bytes);
-    const converted=await convertLegacy(f,bytes);
-    bytes=converted.bytes;sourceInfo={digest,engine:converted.engine,media:converted.media};
-   }catch(e){throw Error('Legacy .doc conversion could not finish. '+(e.message||'Check the local converter.')+' Start the launcher and retry in the local workspace if necessary.')}
+  const source=await f.arrayBuffer();
+  let bytes=source,sourceInfo=null;
+  detected=Zip.detect(source);
+  if(detected==='unknown')throw Error('The file contents are not recognized as Word binary, RTF or DOCX ZIP. Renaming a file extension does not convert it.');
+  const needsConversion=detected==='ole'||detected==='rtf';
+  if(needsConversion){
+   stage='local conversion';
+   const digest=await sourceDigest(source);
+   const converted=await convertLegacy(f,source);
+   bytes=converted.bytes;resultLength=bytes.byteLength;
+   recoveredFile={bytes,name:f.name.replace(/\.docx?$/i,'')+'_converted.docx'};
+   sourceInfo={digest,engine:converted.engine,media:converted.media};
   }
-  const entries=await Zip.read(bytes);init(entries,f.name,sourceInfo);
-  if(legacy){const graphics=[...entries.keys()].filter(n=>n.startsWith('word/media/')&&!n.endsWith('/')).length;loadMessage('Converted successfully on your computer via '+(sourceInfo.engine==='word'?'Microsoft Word':sourceInfo.engine==='libreoffice'?'LibreOffice':sourceInfo.engine)+'. '+graphics+' embedded media file(s) in the converted Word package. Compare every logo and page with the English .doc before publication.','success');}
-  else loadMessage('');
+  stage=needsConversion?'reading converted Word package':'reading original Word package';
+  let entries;
+  try{entries=await Zip.read(bytes)}
+  catch(firstError){
+   if(needsConversion)throw Error(firstError.message+' The local converter returned a file; download the converted copy below for inspection.');
+   // For a genuinely ZIP-formatted file, ask the local helper to normalize
+   // the container once and retry without touching XML or images.
+   stage='normalizing original Word ZIP';
+   try{
+    const digest=await sourceDigest(source);
+    const converted=await convertLegacy(f,source,'zip');
+    bytes=converted.bytes;resultLength=bytes.byteLength;
+    recoveredFile={bytes,name:f.name.replace(/\.docx?$/i,'')+'_normalized.docx'};
+    sourceInfo={digest,engine:converted.engine,media:converted.media};
+    stage='reading normalized Word package';
+    entries=await Zip.read(bytes);
+   }catch(e){throw Error('Initial ZIP read: '+firstError.message+' Local ZIP normalization: '+e.message)}
+  }
+  stage='reading trademark record structure';
+  init(entries,f.name,sourceInfo);
+  if(sourceInfo){
+   const graphics=[...entries.keys()].filter(n=>n.startsWith('word/media/')&&!n.endsWith('/')).length;
+   loadMessage('Detected '+formatLabel(detected)+'. '+friendlyEngine(sourceInfo.engine)+' succeeded on this computer. '+graphics+' embedded media file(s) in the imported package. Verify logos and page layout against the English original.','success');
+  }else loadMessage('Document imported as a Word ZIP package.','success');
+  recoveredFile=null;
  }catch(e){
   state=previous;current=previousCurrent;batchIds=previousBatch;restoreSig=previousSignature;
-  loadMessage('Could not import document: '+e.message,'error');
+  loadMessage('Could not import '+f.name+' — '+stage+'. Detected: '+formatLabel(detected)+'; source: '+sourceLength+' bytes'+(resultLength?'; converted: '+resultLength+' bytes':'')+'. '+e.message,'error');
+  $('recoveryPanel').hidden=!recoveredFile;
  }finally{loading=false;$('pick').disabled=false;$('replace').disabled=false;$('work').inert=false;file.value=''}
 }
 function replaceText(p,value,lang){let ts=elements(p,'t');if(!ts.length)throw Error('Cannot replace paragraph with no text');let first=ts[0];first.textContent=value;first.setAttributeNS(XML,'xml:space','preserve');for(let t of ts.slice(1))t.textContent='';

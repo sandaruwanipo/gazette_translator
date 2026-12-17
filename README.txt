@@ -1,15 +1,21 @@
-NIPO GAZETTE TRANSLATOR — V1.1
+NIPO GAZETTE TRANSLATOR — V1.1.1
 ==============================
 English -> Sinhala and Tamil trademark gazette drafting workbench.
-V1.1: direct .doc and .docx selection, automatic local conversion of legacy
-Word files, no demonstration or Guide button.
+V1.1.1 fixes the Word-package import error reported after V1.1 deployment.
+Actual document type is detected from its binary signature, not merely its
+extension. Converted .doc/.rtf files are packaged into a standard ZIP
+container with every OOXML part preserved. ZIP imports tolerate extra
+trailing padding, and can be normalized locally if necessary. Asset URLs
+include a version parameter to refresh old browser cache. Error messages
+identify the file format, input size, conversion stage and output size.
+Demo and Guide remain removed.
 
 RECOMMENDED: USE THE LOCAL WORKSPACE ON WINDOWS
 ------------------------------------------------
 1. Extract the entire ZIP to a folder on your computer.
 2. Keep Python 3 installed. Install Microsoft Word (desktop) or LibreOffice.
    No extra Python libraries are required.
-3. Double-click Start_NIPO_Gazette.bat. It starts the local helper on
+3. CLOSE ANY OLD V1.1 LAUNCHER FIRST. Double-click the new Start_NIPO_Gazette.bat. It starts the local helper on
    http://127.0.0.1:54879/ and opens the workspace in your web browser.
 4. Keep that command window open while using the workbench. You can upload
    .doc and .docx directly. Legacy .doc files are automatically converted
@@ -39,7 +45,7 @@ documents, progress JSON, passwords or API keys into GitHub.
 HOW THE LEGACY CONVERTER WORKS
 -----------------------------
 The helper listens only on 127.0.0.1 (not a LAN or Internet interface).
-It accepts genuine Word 97–2003 binary .doc files up to 30 MB.
+It accepts genuine Word 97–2003 binary .doc files or RTF-based Word files up to 30 MB, and normalizes Word ZIP packages when requested. The actual content signature determines the processing method.
 Original bytes are copied into a unique temporary working directory;
 the converted macro-free .docx is returned directly to the browser.
 Temporary files are deleted when the conversion ends under normal
@@ -51,7 +57,7 @@ Use trusted official source documents only; a damaged or encrypted
 document may fail with an error. Images unsupported by browser preview
 (e.g. EMF/WMF) must be checked inside Word after export.
 The Word engine has not been run on an actual Windows system during this
-build. LibreOffice conversion was tested on both supplied English .doc
+build; the screenshot does not identify the exact failing binary payload. LibreOffice conversion was tested on both supplied English .doc
 files. If your IT policy blocks Word automation, use LibreOffice or
 contact office IT instead of changing security settings.
 
@@ -98,4 +104,6 @@ check, not a guarantee of exact page appearance. The GitHub-origin CORS
 preflight, invalid file rejection, blocked unapproved origin, and restricted
 local asset serving were exercised. Windows Word automation, actual
 GitHub-to-loopback browser permission behaviour and live AI calls have not
-been tested. V1.0 demonstration/Guide controls and their code were removed.
+been tested. V1.1.1 also passed a server normalization test comparing every
+OOXML part byte with the original and a JavaScript regression test for
+padded ZIP archives and renamed legacy binaries. V1.0 demonstration/Guide controls and their code were removed.
