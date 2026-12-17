@@ -1,23 +1,101 @@
-NIPO Gazette Translator — Version 1.0
-====================================
-A private/local working tool for English-to-Sinhala/Tamil trademark gazette notices.
+NIPO GAZETTE TRANSLATOR — V1.1
+==============================
+English -> Sinhala and Tamil trademark gazette drafting workbench.
+V1.1: direct .doc and .docx selection, automatic local conversion of legacy
+Word files, no demonstration or Guide button.
 
-QUICK START
-1. Open index.html (or the standalone NIPO_Gazette_Translator.html) in a modern Chrome or Edge browser.
-2. Legacy .doc: open in Microsoft Word, Save As > Word Document (*.docx).
-3. Upload the English .docx. The webpage works on the original Word package in browser memory.
-4. Select a batch. Either use ChatGPT-assisted copy/paste (copy the prompt, paste into ChatGPT if authorized, then import the returned JSON) or API mode with your own authorized OpenAI API key. API billing is separate and API availability depends on your account/model/network. Key is not persisted by the page.
-5. Compare each source field with editable Sinhala and Tamil drafts. Correct any errors, check the original mark artwork in Word, and mark the notice reviewed.
-6. Confirm both manual checks, then download the two editable Word documents.
-7. Save Review Progress as JSON if you need to stop work. Restore it only with the same source document.
+RECOMMENDED: USE THE LOCAL WORKSPACE ON WINDOWS
+------------------------------------------------
+1. Extract the entire ZIP to a folder on your computer.
+2. Keep Python 3 installed. Install Microsoft Word (desktop) or LibreOffice.
+   No extra Python libraries are required.
+3. Double-click Start_NIPO_Gazette.bat. It starts the local helper on
+   http://127.0.0.1:54879/ and opens the workspace in your web browser.
+4. Keep that command window open while using the workbench. You can upload
+   .doc and .docx directly. Legacy .doc files are automatically converted
+   using Microsoft Word where available, with LibreOffice as a fallback.
+   No manual Save As step is required.
+5. Select batches; use ChatGPT-assisted prompt/JSON or authorized API mode.
+   Review every Sinhala and Tamil field and any validation warning.
+6. Mark each notice reviewed, confirm both mandatory manual checks, and
+   download the editable Sinhala and Tamil .docx publication drafts.
+7. Close the command window or press Ctrl+C to stop the local helper.
 
-IMPORTANT
-Please manually check ALL numbers and other particulars prior to publication, including mark numbers, dates, Nice classes, priority information, goods/services, names, addresses, conditions/remarks, and trademark images. Language output is a draft and not certified; Sinhala and Tamil grammar should be reviewed by qualified NIPO staff. Original images and other Word package entries are preserved; translated text can reflow, and page breaks/fonts should be checked in Word. Legacy .doc must be converted before upload. Image types such as EMF/WMF may not appear in webpage previews but remain in the Word package.
+GITHUB PAGES (OPTIONAL)
+-----------------------
+Replace the existing repository's four frontend files:
+  index.html, style.css, app.js, zip.js
+Commit/push the changes and refresh the published page.
+The .docx workflow works without the helper. For .doc use the extracted
+local ZIP and start Start_NIPO_Gazette.bat on the same computer.
+The default GitHub origin permitted by the helper is
+https://sandaruwanipo.github.io. Use "Check connection" if needed.
+Browser security settings may prevent access from hosted HTTPS to local
+HTTP. In that case, use "Open local workspace" after starting the launcher;
+this is the same interface and works without cross-origin browser access.
+Do not disable browser security settings. Do not upload actual gazette
+documents, progress JSON, passwords or API keys into GitHub.
 
-Privacy: The uploaded file stays in browser memory. ChatGPT-assisted mode does not automatically send any source text; you decide whether to share it. API mode sends the chosen fields directly to OpenAI only after your explicit confirmation. Never enter someone else's API key. Do not upload or send official files unless authorized by NIPO. Close the page to clear in-memory document and key.
+HOW THE LEGACY CONVERTER WORKS
+-----------------------------
+The helper listens only on 127.0.0.1 (not a LAN or Internet interface).
+It accepts genuine Word 97–2003 binary .doc files up to 30 MB.
+Original bytes are copied into a unique temporary working directory;
+the converted macro-free .docx is returned directly to the browser.
+Temporary files are deleted when the conversion ends under normal
+operation. The source file is never overwritten. Conversion is local:
+no legacy document is sent to a remote conversion service.
+Microsoft Word automation disables macros and automatic link updates; a
+fresh, isolated LibreOffice profile uses very high macro security.
+Use trusted official source documents only; a damaged or encrypted
+document may fail with an error. Images unsupported by browser preview
+(e.g. EMF/WMF) must be checked inside Word after export.
+The Word engine has not been run on an actual Windows system during this
+build. LibreOffice conversion was tested on both supplied English .doc
+files. If your IT policy blocks Word automation, use LibreOffice or
+contact office IT instead of changing security settings.
 
-GITHUB PAGES
-Extract the ZIP. Upload index.html, style.css, app.js and zip.js to the repository root. Enable GitHub Pages from that branch's root. This is a static site; no build command or backend is required. If publishing a public site, do not add actual working source documents or review JSON files to the repository.
+TROUBLESHOOTING
+---------------
+- Python is missing: install Python 3 from python.org with PATH enabled.
+- Word/LibreOffice missing: install an approved office suite.
+- "Local converter unavailable": launch the .bat and retry in the local
+  workspace. Leave the launcher window open.
+- Word automation blocked or no Word installed: install LibreOffice.
+  You can explicitly use it by starting:
+      python converter.py --engine libreoffice
+  If LibreOffice is in a nonstandard folder:
+      python converter.py --engine libreoffice --soffice "C:\Program Files\LibreOffice\program\soffice.exe"
+- A conversion fails: verify the document is a readable, genuine .doc,
+  not password-protected. You may use the previous workflow by opening
+  the file in Word and saving it as .docx.
+- API translation is optional and requires your own authorized API key and
+  separate API billing. ChatGPT-assisted mode can be used without a key.
+- Automatic translation sends only selected notice text to your provider
+  after authorization. No whole Word files, logos or API keys are sent to
+  GitHub. API keys are held only in the page session.
 
-TESTING
-ZIP package round-trip verified on both of the provided converted .docx documents (embedded file contents unchanged). Browser demo verified: numeric mismatch flagged; manual review required; both exported Word documents opened and retained sample mark number and receipt date. Live API and a complete batch of confidential records were not tested, as no API key or browser upload authorization was supplied.
+MANDATORY BEFORE PUBLICATION
+-----------------------------
+Manually check ALL numbers and other particulars: trademark/associated mark
+numbers, dates, Nice classes, priority details, goods/services, applicant and
+agent names and addresses, legal conditions/remarks and original mark images.
+Review Sinhala and Tamil wording with qualified office staff.
+The export preserves the converted Word package graphics, but a legacy
+conversion and longer translated text can change layout and page breaks.
+Always open both exported .docx files and compare with the English original.
+Language outputs are working drafts, not certified translations.
+
+TEST STATUS
+-----------
+Both supplied legacy files were converted through the local HTTP helper
+using LibreOffice in a Linux test environment:
+  L169 English.doc: 53 notices, 45 embedded media files, 53 graphic objects.
+  TM M(OD) 39.doc: 57 notices, 46 embedded media files, 55 graphic objects.
+For each file, all parsed mark numbers, media hashes, and graphic object
+counts matched the earlier reference .docx conversion. This is a structural
+check, not a guarantee of exact page appearance. The GitHub-origin CORS
+preflight, invalid file rejection, blocked unapproved origin, and restricted
+local asset serving were exercised. Windows Word automation, actual
+GitHub-to-loopback browser permission behaviour and live AI calls have not
+been tested. V1.0 demonstration/Guide controls and their code were removed.

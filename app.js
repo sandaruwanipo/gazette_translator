@@ -12,9 +12,60 @@ const DRAFT={
  'Colombo.':['කොළඹ.','கொழும்பு.'],
  'Associated marks- please refer to office database/file.':['ආශ්‍රිත ලකුණු – කරුණාකර කාර්යාලීය දත්ත සමුදාය/ගොනුව වෙත යොමු වන්න.','கூட்டுச் சேர்க்கை செய்யப்பட்ட சின்னங்கள் – அலுவலகத் தரவுத்தளம்/கோவையைப் பார்க்கவும்.']
 };
-let state=null,current=0,mode='assist',controller=null,busy=false,batchIds=[],restoreSig='',logoUrls=[];
+let state=null,current=0,loading=false,mode='assist',controller=null,busy=false,batchIds=[],restoreSig='',logoUrls=[];
 const parser=new DOMParser(),serializer=new XMLSerializer();
 const file=$('file');
+const LOCAL_DEFAULT='http://127.0.0.1:54879';
+const localMode=location.protocol==='http:'&&['127.0.0.1','localhost'].includes(location.hostname);
+const helperBase=localMode?location.origin:LOCAL_DEFAULT;
+const version='1.1';
+function loadMessage(text,kind='info'){
+ const el=$('loadStatus');el.textContent=text;el.hidden=!text;el.className='load-status '+kind;
+}
+function converterState(text,kind,help){
+ $('converterStatus').textContent=text;$('converterDot').className='converter-dot '+kind;
+ if(help)$('converterHelp').textContent=help;
+}
+async function checkConverter(){
+ if(location.protocol==='file:')throw Error('Open the local workspace using the launcher, rather than opening index.html directly, to convert .doc files.');
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),5000);
+ try{
+  const response=await fetch(helperBase+'/api/health',{cache:'no-store',signal:controller.signal});
+  if(!response.ok)throw Error('Local converter unavailable');
+  const health=await response.json();
+  if(health.service!=='nipo-gazette-converter'||health.version!==version)throw Error('The local helper is missing or not V1.1.');
+  if(!health.ready){converterState('Converter engine missing','bad','Install Microsoft Word on Windows or LibreOffice, then restart the helper.');throw Error('No local Word conversion engine detected.');}
+  converterState('Local converter connected','good','Legacy .doc files will be converted automatically on this computer.');
+  return health;
+ }catch(e){
+  if($('converterDot').className!=='converter-dot bad')converterState('Local converter unavailable','bad','Start Start_NIPO_Gazette.bat, then check again. If the browser blocks local network access, open the local workspace.');
+  throw e;
+ }finally{clearTimeout(timer)}
+}
+async function convertLegacy(f,sourceBytes){
+ await checkConverter();
+ loadMessage('Converting '+f.name+' locally to .docx. Please wait; the original file is not changed.');
+ let response;
+ const conversionController=new AbortController(),timer=setTimeout(()=>conversionController.abort(),320000);
+ try{
+  response=await fetch(helperBase+'/api/convert',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-NIPO-Converter':version},body:sourceBytes,signal:conversionController.signal});
+  if(!response.ok){let message='Local conversion failed.';try{message=(await response.json()).error||message}catch{}throw Error(message)}
+  const mime=response.headers.get('Content-Type')||'';
+  if(!mime.includes('application/vnd.openxmlformats-officedocument.wordprocessingml.document'))throw Error('The converter did not return a Word document.');
+  const engine=response.headers.get('X-NIPO-Engine')||'local engine';
+  const media=response.headers.get('X-NIPO-Media');
+  return {bytes:await response.arrayBuffer(),engine,media};
+ }catch(e){if(e.name==='AbortError')throw Error('Local conversion timed out. Check whether Word is displaying a dialog, then retry.');throw e}
+ finally{clearTimeout(timer)}
+}
+async function sourceDigest(bytes){
+ if(globalThis.crypto?.subtle){const digest=await crypto.subtle.digest('SHA-256',bytes);return [...new Uint8Array(digest)].map(b=>b.toString(16).padStart(2,'0')).join('')}
+ let h=2166136261;for(const b of new Uint8Array(bytes))h=Math.imul(h^b,16777619);return (h>>>0).toString(16);
+}
+$('checkConverter').onclick=async()=>{try{await checkConverter()}catch(e){if(location.protocol==='file:')converterState('Local workspace required','bad',e.message)}};
+$('openLocal').onclick=()=>window.open(helperBase+'/', '_blank','noopener,noreferrer');
+if(localMode){$('openLocal').hidden=true;checkConverter().catch(()=>{});}
+
 function node(tag,text,cls){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el}
 function report(text,err=false){$('notice').textContent=text;$('notice').classList.toggle('error',err)}
 function parseXml(text){const doc=parser.parseFromString(text,'application/xml');if(doc.getElementsByTagName('parsererror').length)throw Error('Invalid Word XML');return doc}
@@ -29,10 +80,10 @@ function parseFields(text){
 }
 function unit(text,label,record,kind='body'){let id='u'+(state.units.length+1),t=text.trim(),fixed=DRAFT[t];let u={id,text:t,label,record,kind,si:fixed?.[0]||'',ta:fixed?.[1]||''};state.units.push(u);return u}
 function isLocked(i,t){return [0,1,5].includes(i)||!t||((i===2||i===7)&&/^[-–—]+$/.test(t))}
-function init(entries,name,demonstration=false){
+function init(entries,name,sourceInfo=null){
  const xml=entries.get('word/document.xml');if(!xml)throw Error('Word document main content could not be located.');
  const doc=parseXml(Zip.decode(xml));const paras=[...doc.getElementsByTagNameNS(W,'p')];
- state={name,entries,units:[],records:[],paragraphs:[],demo:demonstration};current=0;batchIds=[];
+ state={name,entries,units:[],records:[],paragraphs:[],sourceInfo};current=0;batchIds=[];
  let r=null;
  for(let [index,p] of paras.entries()){
    let text=getText(p);if(!text)continue;
@@ -48,18 +99,20 @@ function init(entries,name,demonstration=false){
  }
  if(!state.records.length)throw Error('No editable text detected. Use the original editable Word document, not a scanned document.');
  const actual=state.records.filter(r=>r.fields||r.skipped).length;
- if(!actual&&!demonstration)throw Error('No NIPO eight-field trademark notices detected. Check that this is the prepared English gazette document.');
+ if(!actual)throw Error('No NIPO eight-field trademark notices detected. Check that this is the prepared English gazette document.');
  // Each paragraph is processed individually, but image counts are tracked from the original XML.
  let active=null;const idxMap=new Map(state.paragraphs.map(x=>[x.index,x.r])),rels=new Map();
  const relBytes=entries.get('word/_rels/document.xml.rels');
  if(relBytes){let rd=parseXml(Zip.decode(relBytes));for(let e of rd.getElementsByTagNameNS('*','Relationship')){if(e.getAttribute('TargetMode')==='External')continue;let t=e.getAttribute('Target');if(t)rels.set(e.getAttribute('Id'),t.startsWith('/')?t.slice(1):'word/'+t.replace(/^\.\//,''))}}
  for(let [i,p] of paras.entries()){if(idxMap.has(i))active=idxMap.get(i);if(active){active.graphics+=elements(p,'drawing').length+elements(p,'pict').length;active.logoPaths??=[];for(let e of [...p.getElementsByTagNameNS('*','blip'),...p.getElementsByTagNameNS('*','imagedata')]){let id=e.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships','embed')||e.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships','id');let path=rels.get(id);if(path&&entries.has(path)&&!active.logoPaths.includes(path))active.logoPaths.push(path)}}}
- restoreSig=state.name+'|'+state.records.map(r=>r.number).join(',')+'|'+state.units.length+'|'+hash(Zip.decode(xml))+'|'+hash([...entries].filter(([k])=>k.startsWith('word/media/')).map(([k,v])=>k+':'+Array.from(v).reduce((h,x)=>Math.imul(h^x,16777619)>>>0,2166136261)).join(';'));
+ restoreSig=sourceInfo
+ ?state.name+'|legacy|'+sourceInfo.digest+'|'+hash(JSON.stringify(state.records.map(r=>[r.number,r.date,r.classNo,r.units.map(u=>[u.label,u.text])])))
+ :state.name+'|'+state.records.map(r=>r.number).join(',')+'|'+state.units.length+'|'+hash(Zip.decode(xml))+'|'+hash([...entries].filter(([k])=>k.startsWith('word/media/')).map(([k,v])=>k+':'+Array.from(v).reduce((h,x)=>Math.imul(h^x,16777619)>>>0,2166136261)).join(';'));
  // Reuse draft translations of exactly repeated text during import, never on fuzzy matching.
- $('filename').textContent=name;$('docmeta').textContent=actual+' trademark notices · '+state.units.length+' editable translation fields'+(demonstration?' · Demonstration only':'');
+ $('filename').textContent=name;$('docmeta').textContent=actual+' trademark notices · '+state.units.length+' editable translation fields'+(sourceInfo?' · .doc converted via '+(sourceInfo.engine==='word'?'Microsoft Word':sourceInfo.engine==='libreoffice'?'LibreOffice':sourceInfo.engine):'');
  $('batchStart').replaceChildren(...state.records.map((r,i)=>{let o=node('option',(i+1)+'. '+r.number);o.value=i;return o}));
  $('batchSize').value='5';$('empty').hidden=true;$('work').hidden=false;$('step1').classList.add('done');$('step1').classList.remove('active');$('step2').classList.add('active');
- $('search').value='';$('answer').value='';$('importBox').hidden=true;resetConfirm();renderAll();report(demonstration?'Demonstration text is fictional. Import your own English Word file to prepare actual notices.':'Document imported. Select a batch and prepare the bilingual translation.');
+ $('search').value='';$('answer').value='';$('importBox').hidden=true;resetConfirm();renderAll();report(sourceInfo?'Legacy .doc imported after local conversion. Verify the document layout and all graphics against the original before publication.':'Document imported. Select a batch and prepare the bilingual translation.');
 }
 function hash(text){let n=2166136261;for(let i=0;i<text.length;i++){n^=text.charCodeAt(i);n=Math.imul(n,16777619)}return(n>>>0).toString(16)}
 function numTokens(t){return (t.match(/[0-9]+(?:[.,/:-][0-9]+)*/g)||[]).sort()}
@@ -107,7 +160,34 @@ function applyResponse(value,allowed=null){let data=typeof value==='string'?clea
  let missing=allowed?[...allowed].filter(x=>!seen.has(x)).length:0;if(!n)throw Error('No valid matching translations found. Check that the JSON came from this document.');
  resetConfirm();renderAll();report('Applied '+n+' translation field(s). Check for warnings and verify the wording manually.'+(missing?' Missing '+missing+' expected ID(s).':'')+(errors.length?' '+errors.join('; '):''),!!errors.length||!!missing);
 }
-async function loadFile(f){if(!f)return;if(busy){alert('Wait for the current translation to finish or stop it before replacing the document.');return}if(state&&!confirm('Replace the current document and its unsaved translations?'))return;if(!f.name.toLowerCase().endsWith('.docx')){alert('This is a legacy .doc file. Open it in Microsoft Word and use File > Save As > Word Document (.docx). This avoids losing trademark images.');return}if(f.size>30*1024*1024){alert('File exceeds the 30 MB limit. Split the file into smaller Word documents.');return}try{let z=await Zip.read(await f.arrayBuffer());init(z,f.name)}catch(e){alert('Could not import document: '+e.message)}finally{file.value=''}}
+async function loadFile(f){
+ if(!f)return;
+ if(busy||loading){loadMessage('Wait for the current operation to finish before replacing the document.','error');file.value='';return}
+ if(state&&!confirm('Replace the current document and its unsaved translations?')){file.value='';return}
+ const legacy=/\.doc$/i.test(f.name);
+ if(!legacy&&!/\.docx$/i.test(f.name)){loadMessage('Choose a Microsoft Word .doc or .docx file.','error');file.value='';return}
+ if(f.size>30*1024*1024){loadMessage('File exceeds the 30 MB limit. Split the file into smaller documents.','error');file.value='';return}
+ loading=true;$('pick').disabled=true;$('replace').disabled=true;
+ $('work').inert=true;
+ const previous=state,previousCurrent=current,previousBatch=batchIds,previousSignature=restoreSig;
+ try{
+  loadMessage('Reading '+f.name+'…');
+  let bytes=await f.arrayBuffer(),sourceInfo=null;
+  if(legacy){
+   try{
+    const digest=await sourceDigest(bytes);
+    const converted=await convertLegacy(f,bytes);
+    bytes=converted.bytes;sourceInfo={digest,engine:converted.engine,media:converted.media};
+   }catch(e){throw Error('Legacy .doc conversion could not finish. '+(e.message||'Check the local converter.')+' Start the launcher and retry in the local workspace if necessary.')}
+  }
+  const entries=await Zip.read(bytes);init(entries,f.name,sourceInfo);
+  if(legacy){const graphics=[...entries.keys()].filter(n=>n.startsWith('word/media/')&&!n.endsWith('/')).length;loadMessage('Converted successfully on your computer via '+(sourceInfo.engine==='word'?'Microsoft Word':sourceInfo.engine==='libreoffice'?'LibreOffice':sourceInfo.engine)+'. '+graphics+' embedded media file(s) in the converted Word package. Compare every logo and page with the English .doc before publication.','success');}
+  else loadMessage('');
+ }catch(e){
+  state=previous;current=previousCurrent;batchIds=previousBatch;restoreSig=previousSignature;
+  loadMessage('Could not import document: '+e.message,'error');
+ }finally{loading=false;$('pick').disabled=false;$('replace').disabled=false;$('work').inert=false;file.value=''}
+}
 function replaceText(p,value,lang){let ts=elements(p,'t');if(!ts.length)throw Error('Cannot replace paragraph with no text');let first=ts[0];first.textContent=value;first.setAttributeNS(XML,'xml:space','preserve');for(let t of ts.slice(1))t.textContent='';
  // Preserve page and column breaks, remove only line-breaks and tabs from old text.
  for(let el of [...elements(p,'br'),...elements(p,'tab')])if(!['page','column'].includes(el.getAttributeNS(W,'type')))el.remove();
@@ -117,9 +197,9 @@ function download(blob,name){let url=URL.createObjectURL(blob),a=node('a');a.hre
 function exportDoc(lang){try{
  if($('exportSi').disabled||$('exportTa').disabled)throw Error('Complete all checks before exporting.');
  let doc=parseXml(Zip.decode(state.entries.get('word/document.xml'))),paras=[...doc.getElementsByTagNameNS(W,'p')];for(let spec of state.paragraphs){let t=spec.fields?spec.fields.map((f,i)=>'('+(i+1)+') '+LABELS[lang][i]+': '+(f.locked?f.text:f[lang].trim())).join('; '):spec.u[lang].trim();replaceText(paras[spec.index],t,lang)}
- let out=new Map(state.entries);out.set('word/document.xml',Zip.encode(serializer.serializeToString(doc)));let basename=state.name.replace(/\.docx$/i,'');download(Zip.write(out),basename+(lang==='si'?'_Sinhala':'_Tamil')+'_Draft.docx');report('Word draft generated. Open it in Word and verify the final page layout and every original trademark logo before publication.');
+ let out=new Map(state.entries);out.set('word/document.xml',Zip.encode(serializer.serializeToString(doc)));let basename=state.name.replace(/\.docx?$/i,'');download(Zip.write(out),basename+(lang==='si'?'_Sinhala':'_Tamil')+'_Draft.docx');report('Word draft generated. Open it in Word and verify the final page layout and every original trademark logo before publication.');
  }catch(e){report('Export failed: '+e.message,true)}}
-async function apiTranslate(){let units=batchUnits();if(!units.length){report('Selected batch already has all translation fields completed.');return}let key=$('apiKey').value.trim(),model=$('model').value.trim();if(!key||!model||!$('consent').checked){report('Enter your API key, model, and confirm authorization to send the text.',true);return}
+async function apiTranslate(){if(loading)return;let units=batchUnits();if(!units.length){report('Selected batch already has all translation fields completed.');return}let key=$('apiKey').value.trim(),model=$('model').value.trim();if(!key||!model||!$('consent').checked){report('Enter your API key, model, and confirm authorization to send the text.',true);return}
  busy=true;$('translate').disabled=true;$('stop').disabled=false;controller=new AbortController();let completed=0;
  try{for(let i=0;i<units.length;i+=10){let slice=units.slice(i,i+10);report('Translating fields '+(i+1)+'–'+Math.min(i+10,units.length)+' of '+units.length+' …');
  const r=await fetch('https://api.openai.com/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+key},body:JSON.stringify({model,messages:[{role:'user',content:promptFor(slice)}],response_format:{type:'json_object'}}),signal:controller.signal});
@@ -130,7 +210,6 @@ async function apiTranslate(){let units=batchUnits();if(!units.length){report('S
 }
 function chooseMode(m){mode=m;$('assist').hidden=m!=='assist';$('auto').hidden=m!=='auto';$('assistMode').classList.toggle('selected',m==='assist');$('autoMode').classList.toggle('selected',m==='auto')}
 $('pick').onclick=()=>$('file').click();$('replace').onclick=()=>file.click();file.onchange=()=>loadFile(file.files[0]);let drop=document.querySelector('.upload');drop.ondragover=e=>{e.preventDefault();drop.classList.add('drag')};drop.ondragleave=()=>drop.classList.remove('drag');drop.ondrop=e=>{e.preventDefault();drop.classList.remove('drag');loadFile(e.dataTransfer.files[0])};
-$('help').onclick=()=>$('guide').showModal();$('closeGuide').onclick=()=>$('guide').close();
 $('assistMode').onclick=()=>chooseMode('assist');$('autoMode').onclick=()=>chooseMode('auto');
 $('batchStart').onchange=updateBatch;$('batchSize').onchange=updateBatch;$('search').oninput=renderList;
 $('prev').onclick=()=>{if(current>0){current--;renderAll()}};$('next').onclick=()=>{if(current<state.records.length-1){current++;renderAll()}};
@@ -141,8 +220,5 @@ $('openChat').onclick=()=>window.open('https://chatgpt.com/','_blank','noopener,
 $('apply').onclick=()=>{try{applyResponse($('answer').value,batchIds.length?new Set(batchIds):null);$('answer').value=''}catch(e){report('Import failed: '+e.message,true)}};
 $('translate').onclick=apiTranslate;$('stop').onclick=()=>controller?.abort();
 $('exportSi').onclick=()=>exportDoc('si');$('exportTa').onclick=()=>exportDoc('ta');
-$('saveProgress').onclick=()=>download(new Blob([JSON.stringify({version:1,signature:restoreSig,translations:state.units.map(({id,si,ta})=>({id,si,ta})),reviewed:state.records.map(r=>r.reviewed)},null,2)],{type:'application/json'}),state.name.replace(/\.docx$/i,'')+'_review.json');
+$('saveProgress').onclick=()=>download(new Blob([JSON.stringify({version:1,signature:restoreSig,translations:state.units.map(({id,si,ta})=>({id,si,ta})),reviewed:state.records.map(r=>r.reviewed)},null,2)],{type:'application/json'}),state.name.replace(/\.docx?$/i,'')+'_review.json');
 $('restore').onchange=async()=>{try{let f=$('restore').files[0];if(!f)return;let p=JSON.parse(await f.text());if(p.signature!==restoreSig)throw Error('Progress file does not belong to this exact source document.');for(let u of state.units){let a=p.translations.find(x=>x.id===u.id);if(a){u.si=typeof a.si==='string'?a.si:'';u.ta=typeof a.ta==='string'?a.ta:''}}state.records.forEach((r,i)=>r.reviewed=!!p.reviewed?.[i]&&readyAll(r));resetConfirm();renderAll();report('Review progress restored. Reconfirm manual publication checks before export.')}catch(e){report('Could not restore: '+e.message,true)}finally{$('restore').value=''}};
-$('demo').onclick=()=>{let sample='(1) Mark No.: 999999; (2) Date of Receipt: 12/03/2026; (3) Priority claimed:-; (4) Name and address of the applicant: Example Tea Company (Pvt) Ltd, No. 15, Main Street, Colombo 03, Sri Lanka; (5) Address for service in the island: No. 15, Main Street, Colombo 03; (6) Class: 30; (7) Goods or services: 30 tea, coffee, cocoa; (8) Representation of the mark:';let e=new Map();e.set('[Content_Types].xml',Zip.encode('<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'));e.set('_rels/.rels',Zip.encode('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'));e.set('word/document.xml',Zip.encode('<?xml version="1.0"?><w:document xmlns:w="'+W+'"><w:body>'+[sample,'The registration of this mark shall give no rights to the exclusive use of the word “Tea”.','H.S. Hettihelage,','Director General of Intellectual Property(Acting).','National Intellectual Property Office of Sri Lanka,','Colombo.'].map(x=>'<w:p><w:r><w:t>'+x+'</w:t></w:r></w:p>').join('')+'<w:sectPr/></w:body></w:document>'));init(e,'Demonstration_English.docx',true);
- const drafts={'Name and address of the applicant':['එක්සැම්පල් ටී කම්පනි (පයිවට්) ලිමිටඩ්, අංක 15, ප්‍රධාන වීදිය, කොළඹ 03, ශ්‍රී ලංකාව','எக்ஸாம்பிள் டீ கம்பனி (பிரைவேட்) லிமிடெட், இல. 15, பிரதான வீதி, கொழும்பு 03, இலங்கை'],'Address for service in the island':['අංක 15, ප්‍රධාන වීදිය, කොළඹ 03','இல. 15, பிரதான வீதி, கொழும்பு 03'],'Goods or services':['30 තේ, කෝපි, කොකෝවා','30 தேயிலை, கோப்பி, கொக்கோ'],'Conditions / remarks':['මෙම ලකුණ ලියාපදිංචි කිරීමෙන් “Tea” යන වචනය භාවිතය වෙනුවෙන් තනි අයිතිය නොලැබේ.','இச்சின்னத்தின் பதிவானது “Tea” எனும் சொல்லின் பிரத்தியேகப் பாவனைக்கான உரிமையை அளிக்காது.']};for(let u of state.units){let d=drafts[u.label];if(d){u.si=d[0];u.ta=d[1]}}renderAll();
-};
